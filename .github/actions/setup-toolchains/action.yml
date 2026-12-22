@@ -1,0 +1,98 @@
+name: Set up shared toolchains
+description: Preinstall the shared uv, Bun, Deno, rustup, and Cargo toolchains on the runner host
+runs:
+  using: composite
+  steps:
+    - name: Install toolchains
+      shell: bash
+      run: |
+        set -euo pipefail
+        UV_VERSION=0.14.0
+        BUN_VERSION=1.5.0
+        DENO_VERSION=2.9.9
+        RUST_VERSION=1.100.1
+
+        tmp="$(mktemp -d "${RUNNER_TEMP:-/tmp}/shared-toolchains.XXXXXX")"
+        trap 'rm -rf "$tmp"' EXIT
+
+        case "$(uname -s)/$(uname -m)" in
+          Linux/x86_64)
+            uv_triple=x86_64-unknown-linux-gnu
+            bun_asset=bun-linux-x64
+            deno_asset=deno-x86_64-unknown-linux-gnu
+            rustup_host=x86_64-unknown-linux-gnu
+            rust_musl_target=x86_64-unknown-linux-musl
+            ;;
+          Linux/aarch64|Linux/arm64)
+            uv_triple=aarch64-unknown-linux-gnu
+            bun_asset=bun-linux-aarch64
+            deno_asset=deno-aarch64-unknown-linux-gnu
+            rustup_host=aarch64-unknown-linux-gnu
+            rust_musl_target=''
+            ;;
+          Darwin/x86_64)
+            uv_triple=x86_64-apple-darwin
+            bun_asset=bun-darwin-x64
+            deno_asset=deno-x86_64-apple-darwin
+            rustup_host=x86_64-apple-darwin
+            rust_musl_target=''
+            ;;
+          Darwin/arm64)
+            uv_triple=aarch64-apple-darwin
+            bun_asset=bun-darwin-aarch64
+            deno_asset=deno-aarch64-apple-darwin
+            rustup_host=aarch64-apple-darwin
+            rust_musl_target=''
+            ;;
+          *)
+            echo "unsupported platform $(uname -s)/$(uname -m)" >&2
+            exit 1
+            ;;
+        esac
+
+        sudo mkdir -p /usr/local/bin /usr/local/rustup /usr/local/cargo
+        sudo chown "$(id -u):$(id -g)" /usr/local/rustup /usr/local/cargo
+
+        # The review action installs uv itself when missing, but its installer has no download
+        # timeout and has hung on this host, so install the pinned tarball before any job starts.
+        echo "installing uv ${UV_VERSION}"
+        curl -fsSL --connect-timeout 10 --max-time 120 -o "$tmp/uv.tar.gz" \
+          "https://github.com/astral-sh/uv/releases/download/${UV_VERSION}/uv-${uv_triple}.tar.gz"
+        sudo tar xzf "$tmp/uv.tar.gz" -C /usr/local/bin --strip-components=1
+
+        echo "installing bun ${BUN_VERSION}"
+        curl -fsSL --connect-timeout 10 --max-time 300 -o "$tmp/bun.zip" \
+          "https://github.com/oven-sh/bun/releases/download/bun-v${BUN_VERSION}/${bun_asset}.zip"
+        unzip -q "$tmp/bun.zip" -d "$tmp/bun"
+        sudo install -m 755 "$tmp/bun/${bun_asset}/bun" /usr/local/bin/bun
+        sudo ln -sfn bun /usr/local/bin/bunx
+
+        echo "installing deno ${DENO_VERSION}"
+        curl -fsSL --connect-timeout 10 --max-time 300 -o "$tmp/deno.zip" \
+          "https://github.com/denoland/deno/releases/download/v${DENO_VERSION}/${deno_asset}.zip"
+        unzip -q "$tmp/deno.zip" -d "$tmp/deno"
+        sudo install -m 755 "$tmp/deno/deno" /usr/local/bin/deno
+
+        echo "installing rust ${RUST_VERSION}"
+        curl -fsSL --connect-timeout 10 --max-time 180 -o "$tmp/rustup-init" \
+          "https://static.rust-lang.org/rustup/dist/${rustup_host}/rustup-init"
+        chmod +x "$tmp/rustup-init"
+        RUSTUP_HOME=/usr/local/rustup CARGO_HOME=/usr/local/cargo \
+          "$tmp/rustup-init" -y --no-modify-path --profile minimal --default-toolchain "$RUST_VERSION"
+        RUSTUP_HOME=/usr/local/rustup CARGO_HOME=/usr/local/cargo \
+          /usr/local/cargo/bin/rustup component add rustfmt clippy
+        if [ -n "$rust_musl_target" ]; then
+          RUSTUP_HOME=/usr/local/rustup CARGO_HOME=/usr/local/cargo \
+            /usr/local/cargo/bin/rustup target add "$rust_musl_target"
+        fi
+
+        {
+          echo "RUSTUP_HOME=/usr/local/rustup"
+          echo "CARGO_HOME=/usr/local/cargo"
+        } >> "$GITHUB_ENV"
+        {
+          echo "/usr/local/bin"
+          echo "/usr/local/cargo/bin"
+        } >> "$GITHUB_PATH"
+
+        echo "shared toolchains ready: uv=$(/usr/local/bin/uv --version) bun=$(/usr/local/bin/bun --version) deno=$(/usr/local/bin/deno --version | head -1) rust=$(/usr/local/cargo/bin/rustc --version)"
