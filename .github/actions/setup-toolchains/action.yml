@@ -115,4 +115,13 @@ runs:
           echo "/usr/local/cargo/bin"
         } >> "$GITHUB_PATH"
 
-        echo "shared toolchains ready: uv=$(/usr/local/bin/uv --version) bun=$(/usr/local/bin/bun --version) deno=$(/usr/local/bin/deno --version | head -1) rust=$(/usr/local/cargo/bin/rustc --version)"
+        # Platform's review setup installs this CLI per job with `bunx --bun skills`; keep one copy
+        # on the host so jobs can reuse it. The package shebang is `node`, which this host lacks,
+        # so the shim runs the CLI under bun the same way `bunx --bun` does.
+        echo "installing skills CLI"
+        sudo env BUN_INSTALL=/usr/local /usr/local/bin/bun add -g skills@latest >/dev/null
+        sudo rm -f /usr/local/bin/skills
+        printf '#!/bin/sh\nexec /usr/local/bin/bun /usr/local/install/global/node_modules/skills/bin/cli.mjs "$@"\n' | sudo tee /usr/local/bin/skills >/dev/null
+        sudo chmod 755 /usr/local/bin/skills
+
+        echo "shared toolchains ready: uv=$(/usr/local/bin/uv --version) bun=$(/usr/local/bin/bun --version) deno=$(/usr/local/bin/deno --version | head -1) rust=$(/usr/local/cargo/bin/rustc --version) skills=$(/usr/local/bin/skills --version)"
