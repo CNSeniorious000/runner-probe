@@ -55,36 +55,56 @@ runs:
 
         # The review action installs uv itself when missing, but its installer has no download
         # timeout and has hung on this host, so install the pinned tarball before any job starts.
-        echo "installing uv ${UV_VERSION}"
-        curl -fsSL --connect-timeout 10 --max-time 120 -o "$tmp/uv.tar.gz" \
-          "https://github.com/astral-sh/uv/releases/download/${UV_VERSION}/uv-${uv_triple}.tar.gz"
-        sudo tar xzf "$tmp/uv.tar.gz" -C /usr/local/bin --strip-components=1
+        install_uv() {
+          echo "installing uv ${UV_VERSION}"
+          curl -fsSL --connect-timeout 10 --max-time 120 -o "$tmp/uv.tar.gz" \
+            "https://github.com/astral-sh/uv/releases/download/${UV_VERSION}/uv-${uv_triple}.tar.gz"
+          sudo tar xzf "$tmp/uv.tar.gz" -C /usr/local/bin --strip-components=1
+        }
 
-        echo "installing bun ${BUN_VERSION}"
-        curl -fsSL --connect-timeout 10 --max-time 300 -o "$tmp/bun.zip" \
-          "https://github.com/oven-sh/bun/releases/download/bun-v${BUN_VERSION}/${bun_asset}.zip"
-        unzip -q "$tmp/bun.zip" -d "$tmp/bun"
-        sudo install -m 755 "$tmp/bun/${bun_asset}/bun" /usr/local/bin/bun
-        sudo ln -sfn bun /usr/local/bin/bunx
+        install_bun() {
+          echo "installing bun ${BUN_VERSION}"
+          curl -fsSL --connect-timeout 10 --max-time 300 -o "$tmp/bun.zip" \
+            "https://github.com/oven-sh/bun/releases/download/bun-v${BUN_VERSION}/${bun_asset}.zip"
+          unzip -q "$tmp/bun.zip" -d "$tmp/bun"
+          sudo install -m 755 "$tmp/bun/${bun_asset}/bun" /usr/local/bin/bun
+          sudo ln -sfn bun /usr/local/bin/bunx
+        }
 
-        echo "installing deno ${DENO_VERSION}"
-        curl -fsSL --connect-timeout 10 --max-time 300 -o "$tmp/deno.zip" \
-          "https://github.com/denoland/deno/releases/download/v${DENO_VERSION}/${deno_asset}.zip"
-        unzip -q "$tmp/deno.zip" -d "$tmp/deno"
-        sudo install -m 755 "$tmp/deno/deno" /usr/local/bin/deno
+        install_deno() {
+          echo "installing deno ${DENO_VERSION}"
+          curl -fsSL --connect-timeout 10 --max-time 300 -o "$tmp/deno.zip" \
+            "https://github.com/denoland/deno/releases/download/v${DENO_VERSION}/${deno_asset}.zip"
+          unzip -q "$tmp/deno.zip" -d "$tmp/deno"
+          sudo install -m 755 "$tmp/deno/deno" /usr/local/bin/deno
+        }
 
-        echo "installing rust ${RUST_VERSION}"
-        curl -fsSL --connect-timeout 10 --max-time 180 -o "$tmp/rustup-init" \
-          "https://static.rust-lang.org/rustup/dist/${rustup_host}/rustup-init"
-        chmod +x "$tmp/rustup-init"
-        RUSTUP_HOME=/usr/local/rustup CARGO_HOME=/usr/local/cargo \
-          "$tmp/rustup-init" -y --no-modify-path --profile minimal --default-toolchain "$RUST_VERSION"
-        RUSTUP_HOME=/usr/local/rustup CARGO_HOME=/usr/local/cargo \
-          /usr/local/cargo/bin/rustup component add rustfmt clippy
-        if [ -n "$rust_musl_target" ]; then
+        install_rust() {
+          echo "installing rust ${RUST_VERSION}"
+          curl -fsSL --connect-timeout 10 --max-time 180 -o "$tmp/rustup-init" \
+            "https://static.rust-lang.org/rustup/dist/${rustup_host}/rustup-init"
+          chmod +x "$tmp/rustup-init"
           RUSTUP_HOME=/usr/local/rustup CARGO_HOME=/usr/local/cargo \
-            /usr/local/cargo/bin/rustup target add "$rust_musl_target"
-        fi
+            "$tmp/rustup-init" -y --no-modify-path --profile minimal --default-toolchain "$RUST_VERSION"
+          RUSTUP_HOME=/usr/local/rustup CARGO_HOME=/usr/local/cargo \
+            /usr/local/cargo/bin/rustup component add rustfmt clippy
+          if [ -n "$rust_musl_target" ]; then
+            RUSTUP_HOME=/usr/local/rustup CARGO_HOME=/usr/local/cargo \
+              /usr/local/cargo/bin/rustup target add "$rust_musl_target"
+          fi
+        }
+
+        # The four downloads are independent and dominate the setup time; log per tool so the
+        # interleaved progress output stays readable.
+        pids=()
+        for tool in uv bun deno rust; do
+          "install_${tool}" >"$tmp/${tool}.log" 2>&1 &
+          pids+=($!)
+        done
+        status=0
+        for pid in "${pids[@]}"; do wait "$pid" || status=1; done
+        for tool in uv bun deno rust; do cat "$tmp/${tool}.log"; done
+        [ "$status" -eq 0 ]
 
         {
           echo "RUSTUP_HOME=/usr/local/rustup"
