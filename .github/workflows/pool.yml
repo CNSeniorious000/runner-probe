@@ -54,6 +54,7 @@ jobs:
       IDLE_MINUTES: ${{ inputs.idle-minutes || '3' }}
       MAX_MINUTES: ${{ inputs.max-minutes || '120' }}
       ORG: promplate
+      RUNNER_VERSION: "2.339.1"
     steps:
       - uses: actions/checkout@v7
         with:
@@ -102,7 +103,7 @@ jobs:
           grep -ho '"jobDisplayName": "[^"]*"' "$f" 2>/dev/null | tail -1 | cut -d'"' -f4
           JOBNAME
           echo "downloading actions runner ${pkg}"
-          curl -fsSL --connect-timeout 10 --max-time 180 -o "$POOL_ROOT/runner.tar.gz" "https://github.com/actions/runner/releases/download/v2.339.1/actions-runner-${pkg}-2.339.1.tar.gz"
+          curl -fsSL --connect-timeout 10 --max-time 180 -o "$POOL_ROOT/runner.tar.gz" "https://github.com/actions/runner/releases/download/v${RUNNER_VERSION}/actions-runner-${pkg}-${RUNNER_VERSION}.tar.gz"
           # System packages install once; racing a copy per slot only fights over the dpkg lock.
           mkdir -p "$POOL_ROOT/base"
           tar xzf "$POOL_ROOT/runner.tar.gz" -C "$POOL_ROOT/base"
