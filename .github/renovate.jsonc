@@ -1,4 +1,49 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
-  "extends": ["config:recommended", ":semanticCommitTypeAll(chore)"]
+  "extends": ["config:recommended", ":semanticCommitTypeAll(chore)"],
+  "customManagers": [
+    {
+      "customType": "regex",
+      "description": "Update the shared toolchain versions installed by the pool setup action",
+      "managerFilePatterns": ["\\.github/actions/setup-toolchains/action\\.yml$"],
+      "matchStrings": ["UV_VERSION=(?<currentValue>\\d+\\.\\d+\\.\\d+)"],
+      "datasourceTemplate": "github-releases",
+      "depNameTemplate": "astral-sh/uv"
+    },
+    {
+      "customType": "regex",
+      "description": "Update the shared Bun version installed by the pool setup action",
+      "managerFilePatterns": ["\\.github/actions/setup-toolchains/action\\.yml$"],
+      "matchStrings": ["BUN_VERSION=(?<currentValue>\\d+\\.\\d+\\.\\d+)"],
+      "datasourceTemplate": "github-releases",
+      "depNameTemplate": "oven-sh/bun",
+      "extractVersionTemplate": "^bun-v(?<version>.*)$"
+    },
+    {
+      "customType": "regex",
+      "description": "Update the shared Deno version installed by the pool setup action",
+      "managerFilePatterns": ["\\.github/actions/setup-toolchains/action\\.yml$"],
+      "matchStrings": ["DENO_VERSION=(?<currentValue>\\d+\\.\\d+\\.\\d+)"],
+      "datasourceTemplate": "github-releases",
+      "depNameTemplate": "denoland/deno",
+      "extractVersionTemplate": "^v(?<version>.*)$"
+    },
+    {
+      "customType": "regex",
+      "description": "Update the shared Rust version installed by the pool setup action",
+      "managerFilePatterns": ["\\.github/actions/setup-toolchains/action\\.yml$"],
+      "matchStrings": ["RUST_VERSION=(?<currentValue>\\d+\\.\\d+\\.\\d+)"],
+      "datasourceTemplate": "github-releases",
+      "depNameTemplate": "rust-lang/rust"
+    },
+    {
+      "customType": "regex",
+      "description": "Update the actions runner version downloaded by the pool workflow",
+      "managerFilePatterns": ["\\.github/workflows/pool\\.yml$"],
+      "matchStrings": ["RUNNER_VERSION:\\s*['\"]?(?<currentValue>\\d+\\.\\d+\\.\\d+)"],
+      "datasourceTemplate": "github-releases",
+      "depNameTemplate": "actions/runner",
+      "extractVersionTemplate": "^v(?<version>.*)$"
+    }
+  ]
 }
