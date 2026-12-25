@@ -48,8 +48,6 @@ jobs:
     timeout-minutes: 7200
     runs-on: ${{ inputs.runs-on || 'ubuntu-26.04' }}
     env:
-      ADMIN_TOKEN: ${{ secrets.PROMPLATE_RUNNER_TOKEN }}
-      GH_TOKEN: ${{ secrets.PROMPLATE_RUNNER_TOKEN }}
       COUNT: ${{ inputs.count || '5' }}
       IDLE_MINUTES: ${{ inputs.idle-minutes || '3' }}
       MAX_MINUTES: ${{ inputs.max-minutes || '120' }}
@@ -61,6 +59,8 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/setup-toolchains
       - name: start the pool
+        env:
+          ADMIN_TOKEN: ${{ secrets.PROMPLATE_RUNNER_TOKEN }}
         run: |
           set -euo pipefail
           # name value min max
@@ -91,9 +91,6 @@ jobs:
           echo "POOL_ROOT=$POOL_ROOT" >> "$GITHUB_ENV"
           mkdir -p "$POOL_ROOT"
           touch "$POOL_ROOT/keep-alive"
-          # The slot loops re-register forever, so the admin token is handed over in a private file
-          # instead of a command line, and the workers run without it in their environment.
-          ( umask 077; printf '%s' "$admin" > "$POOL_ROOT/admin-token" )
           # The runner names its job in the diag log; both the slot loop and the status line read it
           # through this one script so the two never disagree about the format.
           cat > "$POOL_ROOT/job-name.sh" <<'JOBNAME'
@@ -108,12 +105,14 @@ jobs:
           mkdir -p "$POOL_ROOT/base"
           tar xzf "$POOL_ROOT/runner.tar.gz" -C "$POOL_ROOT/base"
           (cd "$POOL_ROOT/base" && { [ ! -f ./bin/installdependencies.sh ] || ./bin/installdependencies.sh >/dev/null 2>&1; }) || true
-          rm -rf "$POOL_ROOT/base"
           cat > "$POOL_ROOT/slot.sh" <<'SLOT'
           #!/bin/bash
           set -uo pipefail
           i="$1"
-          admin=$(<"$POOL_ROOT/admin-token")
+          IFS= read -r admin <&3 || exit 1
+          exec 3<&-
+          home="${HOME%/*}/runner-$i"
+          dir="$HOME/eph-r$i"
           warn() {
             echo "[slot ${i}] $1" >&2
             echo "::warning::slot ${i}: $1"
@@ -121,36 +120,28 @@ jobs:
             sleep 15
           }
           while [ -e "$POOL_ROOT/keep-alive" ]; do
-            dir="$HOME/eph-r${i}"
-            # Extract the pinned runner tree once per slot, then only clear per-job state: re-doing
-            # the ~1GB extraction for every job would cost more than the jobs themselves.
-            if [ ! -x "$dir/run.sh" ]; then
-              rm -rf "$dir"
-              mkdir -p "$dir/_log" "$dir/home"
-              tar xzf "$POOL_ROOT/runner.tar.gz" -C "$dir"
+            if ! rm -rf "$home/work" "$dir/_diag" "$dir/.runner" "$dir/.credentials" "$dir/.credentials_rsaparams" "$dir/.env" "$dir/.path"; then
+              warn "could not clear the previous job; retrying"
+              continue
             fi
-            rm -rf "$dir/_work" "$dir/_diag" "$dir/.runner" "$dir/.credentials" "$dir/.credentials_rsaparams" "$dir/.env" "$dir/.path"
-            tok=$(curl -fsS -X POST -H "authorization: Bearer ${admin}" -H "accept: application/vnd.github+json" \
-              "https://api.github.com/orgs/${ORG}/actions/runners/registration-token" | jq -r .token)
+            tok=$(curl -fsS -X POST -H @- -H "accept: application/vnd.github+json" \
+              "https://api.github.com/orgs/${ORG}/actions/runners/registration-token" <<<"authorization: Bearer $admin" | jq -r '.token // empty')
             [ -n "$tok" ] || { warn "could not get a registration token; retrying"; continue; }
-            if ! ( cd "$dir" && ./config.sh --url "https://github.com/${ORG}" --token "$tok" \
+            if ! ( cd "$dir" && HOME="$home" ./config.sh --work "$home/work" --url "https://github.com/${ORG}" --token "$tok" \
                 --ephemeral --unattended --replace --name "pool-${GITHUB_RUN_ID}-${i}" --labels ephemeral >/dev/null ); then
               warn "runner configuration failed; retrying"
               continue
             fi
             echo "[slot ${i}] registered pool-${GITHUB_RUN_ID}-${i}"
-            # One VM hosts every slot, so a shared HOME lets two jobs write and exec the same file
-            # at once (setup-bun does exactly that and fails with ETXTBSY); give each slot its own,
-            # and keep it across jobs so tool caches stay warm.
-            mkdir -p "$dir/home"
             (
               cd "$dir" || exit
-              # A job inherits this environment, and the path alone would lead it to the controller's
-              # admin token. `exec` makes the recorded pid the runner itself, and the signal trap
-              # forwards TERM into the helper's process group so a stopped pool does not leave the
-              # listener alive to take one more job.
               unset POOL_ROOT
-              export HOME="$dir/home" RUNNER_MANUALLY_TRAP_SIG=1
+              export HOME="$home" RUNNER_MANUALLY_TRAP_SIG=1
+              # Inherited defaults let workflow, job and step env take precedence. Each job
+              # gets fresh paths. The start hook links only eligible package downloads.
+              export UV_CACHE_DIR="$home/work/_cache/uv" BUN_INSTALL_CACHE_DIR="$home/work/_cache/bun"
+              export DENO_DIR="$home/work/_cache/deno"
+              export ACTIONS_RUNNER_HOOK_JOB_STARTED="$home/.job-started.sh"
               exec ./run.sh > _log/runner.log 2>&1
             ) &
             runner=$!
@@ -164,7 +155,7 @@ jobs:
             while kill -0 "$runner" 2>/dev/null; do
               if [ -z "$job_start" ]; then
                 if [ -d /proc ]; then
-                  pid=$(pgrep -f "[e]ph-r${i}/_work/" 2>/dev/null | head -1)
+                  pid=$(pgrep -f "[r]unner-${i}/work/" 2>/dev/null | head -1)
                   if [ -n "$pid" ]; then job_start=$(date +%s); fi
                 else
                   # macOS has no /proc and ps hides other processes' environments; the worker log's
@@ -175,7 +166,6 @@ jobs:
                 [ -n "$job_start" ] && echo "$job_start" > "$POOL_ROOT/slot-${i}.start"
               fi
               if [ -d /proc ] && [ ! -s "$dir/job-meta" ] && [ -n "$pid" ] && [ -r "/proc/$pid/environ" ]; then
-                tr '\0' '\n' < "/proc/$pid/environ" > "$dir/env.txt"
                 repo="" run="" wf="" job="" ref=""
                 while IFS='=' read -r k v; do
                   case "$k" in
@@ -186,8 +176,7 @@ jobs:
                     GITHUB_HEAD_REF) ref=$v ;;
                     GITHUB_REF_NAME) [ -n "$ref" ] || ref=$v ;;
                   esac
-                done < "$dir/env.txt"
-                rm -f "$dir/env.txt"
+                done < <(tr '\0' '\n' 2>/dev/null < "/proc/$pid/environ")
                 # The runner can hand the worker the slot's inherited environment; a row naming this
                 # very pool run is that leak, not a job this slot executed.
                 if [ -n "$repo" ] && [ -n "$run" ] && [ "$run" != "$GITHUB_RUN_ID" ]; then
@@ -209,11 +198,18 @@ jobs:
             echo "[slot ${i}] runner exited"
           done
           SLOT
-          i=1
-          while [ "$i" -le "$COUNT" ]; do
-            nohup bash "$POOL_ROOT/slot.sh" "$i" > "$POOL_ROOT/slot-${i}.log" 2>&1 &
+          # Decompress once. Publish independent copies before accepting any jobs.
+          pids=()
+          for ((i=1; i<=COUNT; i++)); do
+            bash .github/actions/setup-toolchains/prepare-slot.sh "$i" &
+            pids+=($!)
+          done
+          for pid in "${pids[@]}"; do wait "$pid"; done
+          rm -rf "$POOL_ROOT/base" "$POOL_ROOT/runner.tar.gz"
+          # Pass the credential once per controller without a persistent file or command argument.
+          for ((i=1; i<=COUNT; i++)); do
+            nohup bash "$POOL_ROOT/slot.sh" "$i" 3<<<"$admin" > "$POOL_ROOT/slot-${i}.log" 2>&1 &
             echo $! > "$POOL_ROOT/slot-${i}.pid"
-            i=$((i + 1))
           done
           echo "started ${COUNT} runner slots"
 
@@ -226,7 +222,7 @@ jobs:
           scan_busy() {
             # ps prints full argv on both Linux and macOS (`-ww` defeats width truncation). The
             # worker process exists from job assignment to job end and its argv[0] is the absolute
-            # `<slot>/bin/Runner.Worker` path, unlike step processes whose `_work/` paths only
+            # `<slot>/bin/Runner.Worker` path, unlike step processes whose `work/` paths only
             # appear while a step is running; pgrep's listing shows the process name on Linux, not
             # the command line, so it cannot find slots.
             busy_slots=" $(ps -ww -A -o args= | sed -n 's#.*eph-r\([0-9][0-9]*\)/bin/Runner[.]Worker.*#\1#p' | tr '\n' ' ') "
@@ -440,6 +436,8 @@ jobs:
           echo "[pool] stopped"
 
       - name: tear the pool down
+        env:
+          GH_TOKEN: ${{ secrets.PROMPLATE_RUNNER_TOKEN }}
         if: always()
         run: |
           set -uo pipefail
