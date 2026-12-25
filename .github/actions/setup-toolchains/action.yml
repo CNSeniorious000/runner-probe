@@ -77,6 +77,17 @@ runs:
             "https://github.com/denoland/deno/releases/download/v${DENO_VERSION}/${deno_asset}.zip"
           unzip -q "$tmp/deno.zip" -d "$tmp/deno"
           sudo install -m 755 "$tmp/deno/deno" /usr/local/bin/deno
+
+          # setup-deno uses @actions/tool-cache. Publish the marker last, before slots start.
+          if [[ -n "${RUNNER_TOOL_CACHE:-}" && -w "$RUNNER_TOOL_CACHE" ]]; then
+            local arch=x64
+            if [[ "$deno_asset" == deno-aarch64-* ]]; then arch=arm64; fi
+            local dir="$RUNNER_TOOL_CACHE/deno/$DENO_VERSION/$arch"
+            if [[ ! -e "$dir" && ! -e "$dir.complete" ]]; then
+              mkdir -p "$dir" && install -m 755 "$tmp/deno/deno" "$dir/deno" && touch "$dir.complete" ||
+                echo "::warning::Unable to seed the Deno tool cache"
+            fi
+          fi
         }
 
         install_rust() {

@@ -1,0 +1,45 @@
+name: Test pool toolchains
+
+on:
+  pull_request:
+    paths:
+      - .github/actions/setup-toolchains/**
+      - .github/workflows/pool.yml
+      - .github/workflows/test-toolchains.yml
+
+permissions:
+  contents: read
+
+jobs:
+  smoke:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-26]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-toolchains
+      - name: Check independent installs and scoped downloads without registering runners
+        shell: bash
+        run: |
+          set -euo pipefail
+          export POOL_ROOT="$RUNNER_TEMP/pool"
+          mkdir -p "$POOL_ROOT/base/bin"
+          touch "$POOL_ROOT/base/bin/runner"
+          for i in 1 2; do
+            bash .github/actions/setup-toolchains/prepare-slot.sh "$i"
+            test -f "$HOME/eph-r$i/bin/runner"
+            bun="${HOME%/*}/runner-$i/.bun/bin/bun"
+            test "$("$bun" --revision)" = "$(/usr/local/bin/bun --revision)"
+            [[ ! "$bun" -ef /usr/local/bin/bun ]]
+          done
+          version=$(deno --version | awk 'NR == 1 { print $2 }')
+          arch=$(echo "$RUNNER_ARCH" | tr '[:upper:]' '[:lower:]')
+          dir="$RUNNER_TOOL_CACHE/deno/$version/$arch"
+          test -f "$dir.complete"
+          "$dir/deno" --version
+          bash .github/actions/setup-toolchains/test-cache.sh
